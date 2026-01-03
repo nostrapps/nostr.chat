@@ -1,0 +1,11 @@
+{
+  "name": "nostr-chat",
+  "version": "0.1.0",
+  "description": "Simple Nostr chat client using NIP-28 channels",
+  "type": "module",
+  "scripts": {
+    "start": "npx serve . -p 3334"
+  },
+  "keywords": ["nostr", "chat", "nip-28"],
+  "license": "MIT"
+}
