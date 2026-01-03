@@ -205,7 +205,7 @@
     .room-list {
       flex: 1;
       overflow-y: auto;
-      padding: 8px 0;
+      padding: 0;
     }
 
     .room-item {
@@ -215,16 +215,11 @@
       padding: 12px 16px;
       cursor: pointer;
       transition: background 0.15s;
-      border-left: 3px solid transparent;
+      background: rgba(128, 128, 128, 0.1);
     }
 
     .room-item:hover {
-      background: var(--bg-hover, #f7f8fc);
-    }
-
-    .room-item.active {
-      background: var(--bg-active, #ede9fe);
-      border-left-color: var(--theme-primary, #667eea);
+      background: rgba(128, 128, 128, 0.2);
     }
 
     .room-avatar {
@@ -311,7 +306,7 @@
         <div class="header-left">
           <div class="user-avatar" id="userAvatar">N</div>
           <div>
-            <div class="header-title">Nostr Chat <span class="header-version" id="appVersion">v0.1.0</span></div>
+            <div class="header-title">Nostr Chat <span class="header-version" id="appVersion">v0.0.2</span></div>
           </div>
         </div>
       </div>
@@ -327,7 +322,7 @@
         </div>
 
         <div class="room-list">
-          <div class="room-item active">
+          <div class="room-item">
             <div class="room-avatar">🌍</div>
             <div class="room-info">
               <div class="room-name">Global</div>
@@ -517,7 +512,10 @@
 </style>
 
 <script type="module">
-import { SimplePool, nip19, getPublicKey, finalizeEvent } from 'https://esm.sh/nostr-tools@2.19.4'
+import { SimplePool } from 'https://esm.sh/nostr-tools@2.19.4/pool'
+import * as nip19 from 'https://esm.sh/nostr-tools@2.19.4/nip19'
+import { getPublicKey, finalizeEvent } from 'https://esm.sh/nostr-tools@2.19.4/pure'
+import { hexToBytes, bytesToHex } from 'https://esm.sh/@noble/hashes@1.3.3/utils'
 
 // Config
 const RELAYS = [
@@ -623,6 +621,18 @@ async function init() {
     setStatus(false)
   }
 
+  // Check for saved login in localStorage
+  const savedKey = localStorage.getItem('nostr-chat-key')
+  if (savedKey) {
+    try {
+      await loginWithKey(savedKey)
+      return
+    } catch (e) {
+      console.log('Saved key invalid, clearing')
+      localStorage.removeItem('nostr-chat-key')
+    }
+  }
+
   // Check for existing login via extension
   if (window.nostr) {
     try {
@@ -632,6 +642,51 @@ async function init() {
       // User hasn't authorized yet - that's OK
       console.log('Extension available but not authorized yet')
     }
+  }
+}
+
+// Login with any key format (nsec, npub, hex)
+async function loginWithKey(input) {
+  let pubkey
+  let privkey = null
+  let canSign = false
+
+  if (input.startsWith('nsec1')) {
+    const decoded = nip19.decode(input)
+    privkey = decoded.data
+    const pubkeyBytes = getPublicKey(privkey)
+    pubkey = typeof pubkeyBytes === 'string' ? pubkeyBytes : bytesToHex(pubkeyBytes)
+    canSign = true
+  } else if (input.startsWith('npub1')) {
+    const decoded = nip19.decode(input)
+    pubkey = typeof decoded.data === 'string' ? decoded.data : bytesToHex(decoded.data)
+  } else if (/^[0-9a-fA-F]{64}$/.test(input)) {
+    try {
+      const hexBytes = hexToBytes(input)
+      const testPubkeyBytes = getPublicKey(hexBytes)
+      privkey = hexBytes
+      pubkey = typeof testPubkeyBytes === 'string' ? testPubkeyBytes : bytesToHex(testPubkeyBytes)
+      canSign = true
+    } catch {
+      pubkey = input
+    }
+  } else {
+    throw new Error('Invalid key format')
+  }
+
+  currentUser = { pubkey, npub: nip19.npubEncode(pubkey), canSign, privkey }
+
+  const profile = await fetchProfile(pubkey)
+  if (profile) currentUser.profile = profile
+
+  // Save to localStorage
+  localStorage.setItem('nostr-chat-key', input)
+
+  updateLoginUI()
+  if (canSign) {
+    enableInput()
+  } else {
+    messageInput.placeholder = 'Read-only mode (login with nsec to send)'
   }
 }
 
@@ -688,59 +743,12 @@ document.getElementById('pubkeyLoginBtn').addEventListener('click', async () => 
   const input = pubkeyInput.value.trim()
   if (!input) return
 
-  let pubkey
-  let privkey = null
-  let canSign = false
-
   try {
-    if (input.startsWith('nsec1')) {
-      // Private key - full access
-      const decoded = nip19.decode(input)
-      privkey = decoded.data
-      pubkey = getPublicKey(privkey)
-      canSign = true
-    } else if (input.startsWith('npub1')) {
-      // Public key - read-only
-      const decoded = nip19.decode(input)
-      pubkey = decoded.data
-    } else if (/^[0-9a-fA-F]{64}$/.test(input)) {
-      // 64-char hex - could be either, try as privkey first
-      try {
-        const testPubkey = getPublicKey(input)
-        // If we get here, it's a valid privkey
-        privkey = input
-        pubkey = testPubkey
-        canSign = true
-      } catch {
-        // Not a valid privkey, treat as pubkey
-        pubkey = input
-      }
-    } else {
-      alert('Invalid key. Enter nsec1..., npub1..., or 64-char hex.')
-      return
-    }
+    await loginWithKey(input)
+    hideLoginModal()
   } catch (e) {
-    alert('Invalid key format: ' + e.message)
-    return
+    alert('Invalid key: ' + e.message)
   }
-
-  currentUser = {
-    pubkey,
-    npub: nip19.npubEncode(pubkey),
-    canSign,
-    privkey // Store privkey for signing (null if read-only)
-  }
-
-  const profile = await fetchProfile(pubkey)
-  if (profile) currentUser.profile = profile
-
-  updateLoginUI()
-  if (canSign) {
-    enableInput()
-  } else {
-    messageInput.placeholder = 'Read-only mode (login with nsec to send)'
-  }
-  hideLoginModal()
 })
 
 // Cancel button
@@ -757,6 +765,15 @@ pubkeyInput.addEventListener('keydown', (e) => {
     document.getElementById('pubkeyLoginBtn').click()
   } else if (e.key === 'Escape') {
     hideLoginModal()
+  }
+})
+
+// Auto-login on paste of valid key
+pubkeyInput.addEventListener('input', (e) => {
+  const input = pubkeyInput.value.trim()
+  // Auto-submit if it looks like a complete key
+  if (input.startsWith('nsec1') || input.startsWith('npub1') || /^[0-9a-fA-F]{64}$/.test(input)) {
+    document.getElementById('pubkeyLoginBtn').click()
   }
 })
 
@@ -791,6 +808,7 @@ function updateLoginUI() {
 
   document.getElementById('logoutBtn').addEventListener('click', () => {
     currentUser = null
+    localStorage.removeItem('nostr-chat-key')
     userStatus.textContent = 'Not logged in'
     loginArea.innerHTML = `<button class="btn btn-primary" id="loginBtn">Login with Nostr</button>`
     document.getElementById('loginBtn').addEventListener('click', showLoginModal)
@@ -850,30 +868,52 @@ function getDisplayName(profile, npub) {
 
 // Messages
 async function connectAndSubscribe() {
-  const sub = pool.subscribeMany(
+  const filter = {
+    kinds: [1],
+    '#t': [CHANNEL_TAG],
+    limit: 50
+  }
+  console.log('Loading messages with filter:', filter)
+
+  // Load existing messages with querySync
+  try {
+    const events = await pool.querySync(RELAYS, filter)
+    console.log('Loaded', events.length, 'messages')
+
+    // Sort by created_at
+    events.sort((a, b) => a.created_at - b.created_at)
+
+    for (const event of events) {
+      if (!messages.has(event.id)) {
+        messages.set(event.id, event)
+        await renderMessage(event)
+      }
+    }
+  } catch (err) {
+    console.error('Failed to load messages:', err)
+  }
+
+  // Clear loading state
+  if (messagesContainer.querySelector('.loading')) {
+    messagesContainer.innerHTML = ''
+  }
+  if (messages.size === 0) {
+    messagesContainer.innerHTML = '<div class="loading">No messages yet. Be the first to say hello!</div>'
+  }
+  scrollToBottom()
+
+  // Subscribe for new real-time messages
+  pool.subscribeMany(
     RELAYS,
-    [{
-      kinds: [1],
-      '#t': [CHANNEL_TAG],
-      limit: 50
-    }],
+    [filter],
     {
       onevent: async (event) => {
+        console.log('New event:', event.id, event.content?.slice(0, 50))
         if (!messages.has(event.id)) {
           messages.set(event.id, event)
           await renderMessage(event)
           playNotificationSound()
         }
-      },
-      oneose: () => {
-        console.log('End of stored events')
-        if (messagesContainer.querySelector('.loading')) {
-          messagesContainer.innerHTML = ''
-        }
-        if (messages.size === 0) {
-          messagesContainer.innerHTML = '<div class="loading">No messages yet. Be the first to say hello!</div>'
-        }
-        scrollToBottom()
       }
     }
   )
@@ -966,15 +1006,38 @@ async function sendMessage() {
     let signedEvent
     if (currentUser.privkey) {
       // Sign with stored private key
+      console.log('Signing with privkey...')
       signedEvent = finalizeEvent(eventTemplate, currentUser.privkey)
+      console.log('Signed event:', signedEvent)
     } else if (window.nostr) {
       // Sign with extension
+      console.log('Signing with extension...')
       signedEvent = await window.nostr.signEvent(eventTemplate)
+      console.log('Signed event:', signedEvent)
     } else {
       throw new Error('No signing method available')
     }
 
-    await Promise.any(pool.publish(RELAYS, signedEvent))
+    console.log('Publishing to relays:', RELAYS)
+    const results = pool.publish(RELAYS, signedEvent)
+    await Promise.any(results)
+    console.log('Published successfully, event id:', signedEvent.id)
+
+    // Debug: verify the event was stored by querying it back
+    setTimeout(async () => {
+      console.log('Verifying event was stored...')
+      const events = await pool.querySync(RELAYS, { ids: [signedEvent.id] })
+      console.log('Query by ID returned:', events.length, 'events')
+
+      const tagEvents = await pool.querySync(RELAYS, { kinds: [1], '#t': [CHANNEL_TAG], limit: 10 })
+      console.log('Query by tag returned:', tagEvents.length, 'events')
+    }, 2000)
+
+    // Optimistic update - show message immediately
+    if (!messages.has(signedEvent.id)) {
+      messages.set(signedEvent.id, signedEvent)
+      await renderMessage(signedEvent)
+    }
 
     messageInput.value = ''
     messageInput.style.height = 'auto'
