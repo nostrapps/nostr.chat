@@ -215,10 +215,13 @@
       padding: 12px 16px;
       cursor: pointer;
       transition: background 0.15s;
-      background: rgba(128, 128, 128, 0.1);
     }
 
     .room-item:hover {
+      background: rgba(128, 128, 128, 0.15);
+    }
+
+    .room-item.active {
       background: rgba(128, 128, 128, 0.2);
     }
 
@@ -306,7 +309,7 @@
         <div class="header-left">
           <div class="user-avatar" id="userAvatar">N</div>
           <div>
-            <div class="header-title">Nostr Chat <span class="header-version" id="appVersion">v0.0.2</span></div>
+            <div class="header-title">Nostr Chat <span class="header-version" id="appVersion">v0.0.3</span></div>
           </div>
         </div>
       </div>
@@ -321,12 +324,19 @@
           </div>
         </div>
 
-        <div class="room-list">
-          <div class="room-item">
+        <div class="room-list" id="roomList">
+          <div class="room-item active" id="roomGlobal" data-room="global">
             <div class="room-avatar">🌍</div>
             <div class="room-info">
               <div class="room-name">Global</div>
               <div class="room-preview">Public chat room</div>
+            </div>
+          </div>
+          <div class="room-item" id="roomSaved" data-room="saved" style="display: none;">
+            <div class="room-avatar">📌</div>
+            <div class="room-info">
+              <div class="room-name">Saved Messages</div>
+              <div class="room-preview">Encrypted notes to yourself</div>
             </div>
           </div>
         </div>
@@ -514,6 +524,7 @@
 <script type="module">
 import { SimplePool } from 'https://esm.sh/nostr-tools@2.19.4/pool'
 import * as nip19 from 'https://esm.sh/nostr-tools@2.19.4/nip19'
+import * as nip04 from 'https://esm.sh/nostr-tools@2.19.4/nip04'
 import { getPublicKey, finalizeEvent } from 'https://esm.sh/nostr-tools@2.19.4/pure'
 import { hexToBytes, bytesToHex } from 'https://esm.sh/@noble/hashes@1.3.3/utils'
 
@@ -543,6 +554,7 @@ function loadTheme(themeName) {
 // State
 let pool = new SimplePool()
 let currentUser = null
+let currentRoom = 'global' // 'global' or 'saved'
 let profiles = new Map()
 let messages = new Map()
 
@@ -573,6 +585,31 @@ sidebarOverlay.addEventListener('click', () => {
 // Theme switcher
 document.getElementById('sidebarThemeSelect').addEventListener('change', (e) => {
   loadTheme(e.target.value)
+})
+
+// Room switching
+document.getElementById('roomList').addEventListener('click', (e) => {
+  const roomItem = e.target.closest('.room-item')
+  if (!roomItem) return
+
+  const room = roomItem.dataset.room
+  if (room === currentRoom) return
+
+  // Update active state
+  document.querySelectorAll('.room-item').forEach(el => el.classList.remove('active'))
+  roomItem.classList.add('active')
+
+  // Switch room
+  currentRoom = room
+  messages.clear()
+  messagesContainer.innerHTML = '<div class="loading"><div class="spinner"></div><div>Loading messages...</div></div>'
+
+  // Load messages for new room
+  connectAndSubscribe()
+
+  // Close mobile sidebar
+  leftPanel.classList.remove('open')
+  sidebarOverlay.classList.remove('open')
 })
 
 // Sound toggle
@@ -806,6 +843,11 @@ function updateLoginUI() {
   userStatus.innerHTML = `Logged in as <strong>${escapeHtml(name)}</strong>${readOnly ? ' <span style="font-size:11px;color:var(--text-muted,#999);">(view only)</span>' : ''}`
   loginArea.innerHTML = `<button class="btn btn-secondary" id="logoutBtn">Logout</button>`
 
+  // Show Saved Messages room if user has privkey (can encrypt)
+  if (currentUser.canSign) {
+    document.getElementById('roomSaved').style.display = 'flex'
+  }
+
   document.getElementById('logoutBtn').addEventListener('click', () => {
     currentUser = null
     localStorage.removeItem('nostr-chat-key')
@@ -815,6 +857,12 @@ function updateLoginUI() {
     messageInput.disabled = true
     messageInput.placeholder = 'Login to send messages...'
     sendBtn.disabled = true
+
+    // Hide Saved room and switch to Global if needed
+    document.getElementById('roomSaved').style.display = 'none'
+    if (currentRoom === 'saved') {
+      document.getElementById('roomGlobal').click()
+    }
   })
 
   // Update avatar
@@ -868,12 +916,24 @@ function getDisplayName(profile, npub) {
 
 // Messages
 async function connectAndSubscribe() {
-  const filter = {
-    kinds: [1],
-    '#t': [CHANNEL_TAG],
-    limit: 50
+  let filter
+  if (currentRoom === 'saved' && currentUser) {
+    // Saved Messages: NIP-04 encrypted DMs to self
+    filter = {
+      kinds: [4],
+      authors: [currentUser.pubkey],
+      '#p': [currentUser.pubkey],
+      limit: 50
+    }
+  } else {
+    // Global: kind:1 with hashtag
+    filter = {
+      kinds: [1],
+      '#t': [CHANNEL_TAG],
+      limit: 50
+    }
   }
-  console.log('Loading messages with filter:', filter)
+  console.log('Loading messages with filter:', filter, 'room:', currentRoom)
 
   // Load existing messages with querySync
   try {
@@ -898,7 +958,10 @@ async function connectAndSubscribe() {
     messagesContainer.innerHTML = ''
   }
   if (messages.size === 0) {
-    messagesContainer.innerHTML = '<div class="loading">No messages yet. Be the first to say hello!</div>'
+    const emptyMsg = currentRoom === 'saved'
+      ? 'No saved messages yet. Save something!'
+      : 'No messages yet. Be the first to say hello!'
+    messagesContainer.innerHTML = `<div class="loading">${emptyMsg}</div>`
   }
   scrollToBottom()
 
@@ -928,6 +991,17 @@ async function renderMessage(event) {
     profile = await fetchProfile(event.pubkey)
   }
 
+  // Decrypt NIP-04 content for saved messages
+  let content = event.content
+  if (event.kind === 4 && currentUser?.privkey) {
+    try {
+      content = await nip04.decrypt(currentUser.privkey, currentUser.pubkey, event.content)
+    } catch (e) {
+      console.warn('Failed to decrypt message:', e)
+      content = '[Encrypted message - unable to decrypt]'
+    }
+  }
+
   const isOwn = currentUser && event.pubkey === currentUser.pubkey
   const npub = nip19.npubEncode(event.pubkey)
   const name = getDisplayName(profile, npub)
@@ -947,7 +1021,7 @@ async function renderMessage(event) {
         <span class="message-author">${escapeHtml(name)}</span>
         <span class="message-time">${time}</span>
       </div>
-      <div class="message-text">${escapeHtml(event.content)}</div>
+      <div class="message-text">${escapeHtml(content)}</div>
     </div>
   `
 
@@ -996,11 +1070,24 @@ async function sendMessage() {
     sendBtn.disabled = true
     messageInput.disabled = true
 
-    const eventTemplate = {
-      kind: 1,
-      created_at: Math.floor(Date.now() / 1000),
-      tags: [['t', CHANNEL_TAG]],
-      content
+    let eventTemplate
+    if (currentRoom === 'saved') {
+      // Saved Messages: NIP-04 encrypted DM to self
+      const encryptedContent = await nip04.encrypt(currentUser.privkey, currentUser.pubkey, content)
+      eventTemplate = {
+        kind: 4,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['p', currentUser.pubkey]],
+        content: encryptedContent
+      }
+    } else {
+      // Global: kind:1 with hashtag
+      eventTemplate = {
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['t', CHANNEL_TAG]],
+        content
+      }
     }
 
     let signedEvent
@@ -1023,17 +1110,12 @@ async function sendMessage() {
     await Promise.any(results)
     console.log('Published successfully, event id:', signedEvent.id)
 
-    // Debug: verify the event was stored by querying it back
-    setTimeout(async () => {
-      console.log('Verifying event was stored...')
-      const events = await pool.querySync(RELAYS, { ids: [signedEvent.id] })
-      console.log('Query by ID returned:', events.length, 'events')
-
-      const tagEvents = await pool.querySync(RELAYS, { kinds: [1], '#t': [CHANNEL_TAG], limit: 10 })
-      console.log('Query by tag returned:', tagEvents.length, 'events')
-    }, 2000)
-
     // Optimistic update - show message immediately
+    // For saved messages, store the original content for display
+    const displayEvent = { ...signedEvent }
+    if (currentRoom === 'saved') {
+      displayEvent._decryptedContent = content
+    }
     if (!messages.has(signedEvent.id)) {
       messages.set(signedEvent.id, signedEvent)
       await renderMessage(signedEvent)
