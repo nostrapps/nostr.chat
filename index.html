@@ -867,8 +867,12 @@ function updateLoginUI() {
 
   // Update avatar
   const avatarEl = document.getElementById('userAvatar')
-  if (picture) {
-    avatarEl.innerHTML = `<img src="${picture}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`
+  const pictureUrl = safePictureUrl(picture)
+  if (pictureUrl) {
+    const img = document.createElement('img')
+    img.src = pictureUrl
+    img.style.cssText = 'width:100%;height:100%;border-radius:50%;object-fit:cover;'
+    avatarEl.replaceChildren(img)
   } else {
     avatarEl.textContent = name.charAt(0).toUpperCase()
   }
@@ -1014,7 +1018,7 @@ async function renderMessage(event) {
   messageEl.dataset.time = event.created_at
   messageEl.innerHTML = `
     <div class="message-avatar">
-      ${picture ? `<img src="${picture}" alt="">` : name.charAt(0).toUpperCase()}
+      ${escapeHtml(name.charAt(0).toUpperCase())}
     </div>
     <div class="message-content">
       <div class="message-header">
@@ -1024,6 +1028,13 @@ async function renderMessage(event) {
       <div class="message-text">${escapeHtml(content)}</div>
     </div>
   `
+  const pictureUrl = safePictureUrl(picture)
+  if (pictureUrl) {
+    const img = document.createElement('img')
+    img.src = pictureUrl
+    img.alt = ''
+    messageEl.querySelector('.message-avatar').replaceChildren(img)
+  }
 
   // Insert in chronological order
   const allMessages = Array.from(messagesContainer.querySelectorAll('.message'))
@@ -1047,6 +1058,16 @@ function escapeHtml(text) {
   const div = document.createElement('div')
   div.textContent = text
   return div.innerHTML
+}
+
+// Profile fields come from untrusted relays — only allow http(s) picture URLs
+function safePictureUrl(picture) {
+  if (!picture) return null
+  try {
+    const url = new URL(picture)
+    if (url.protocol === 'http:' || url.protocol === 'https:') return url.href
+  } catch (e) {}
+  return null
 }
 
 function scrollToBottom() {
